@@ -1,6 +1,7 @@
 FROM rust:1-bookworm
 
 ARG TARGETARCH
+ARG XRAY_VERSION=26.5.9
 ARG ANYTLS_VERSION=0.0.12
 ARG HYSTERIA_VERSION=2.8.2
 ARG SHADOWSOCKS_RUST_VERSION=1.24.0
@@ -11,8 +12,11 @@ RUN apt-get update \
         ca-certificates curl unzip jq netcat-openbsd openssl python3 xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
+# Pin Xray: querying releases/latest hits the unauthenticated API from the
+# Docker builder and fails with 403, and a moving latest version makes the
+# interop result non-reproducible.
 RUN set -eux; \
-    xray_version="$(curl -fsSL https://api.github.com/repos/XTLS/Xray-core/releases/latest | jq -r .tag_name)"; \
+    xray_version="v${XRAY_VERSION}"; \
     case "${TARGETARCH}" in \
       amd64) xray_arch=64; anytls_arch=linux_amd64; hysteria_arch=linux-amd64; ss_arch=x86_64-unknown-linux-gnu; trojan_arch=linux-amd64 ;; \
       arm64) xray_arch=arm64-v8a; anytls_arch=linux_arm64; hysteria_arch=linux-arm64; ss_arch=aarch64-unknown-linux-gnu; trojan_arch= ;; \
