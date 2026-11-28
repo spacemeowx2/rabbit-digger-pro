@@ -15,6 +15,14 @@ cleanup() {
   done
   if [[ "${KEEP_TMP:-0}" == "1" || "$status" -ne 0 ]]; then
     echo "preserved logs and configs: $TMP_DIR" >&2
+    if [[ "$status" -ne 0 ]]; then
+      # The runner disappears after the job, so surface the daemon logs now.
+      for log_file in "$TMP_DIR"/*.log; do
+        [[ -f "$log_file" ]] || continue
+        echo "===== $(basename "$log_file") =====" >&2
+        tail -n 120 "$log_file" >&2 || true
+      done
+    fi
   else
     rm -rf "$TMP_DIR"
   fi
@@ -216,10 +224,12 @@ run_anytls() {
 run_vless() {
   need_cmd xray
   local xray_server_port rdp_socks_port rdp_server_port official_socks_port
+  local vless_dest_port
   xray_server_port="$(pick_port)"
   rdp_socks_port="$(pick_port)"
   rdp_server_port="$(pick_port)"
   official_socks_port="$(pick_port)"
+  vless_dest_port="$(pick_port)"
 
   local x25519_output private_key public_key
   x25519_output="$(xray x25519)"
@@ -227,6 +237,11 @@ run_vless() {
   public_key="$(printf '%s\n' "$x25519_output" | sed -n 's/^Password (PublicKey): //p')"
   test -n "$private_key"
   test -n "$public_key"
+
+  # REALITY steals the certificate of its camouflage target. Use a local TLS
+  # server instead of a public website so the test does not depend on the
+  # target's TLS behaviour or on outbound access to it.
+  xray tls cert -domain=localhost -file="$TMP_DIR/vless-dest" >/dev/null
 
   cat >"$TMP_DIR/xray-vless-server.json" <<EOF_CFG
 {
@@ -240,14 +255,33 @@ run_vless() {
       "network": "tcp",
       "security": "reality",
       "realitySettings": {
-        "dest": "www.microsoft.com:443",
-        "serverNames": ["www.microsoft.com"],
+        "dest": "127.0.0.1:${vless_dest_port}",
+        "serverNames": ["localhost"],
         "privateKey": "${private_key}",
         "shortIds": ["00000000"]
       }
     }
+  }, {
+    "listen": "127.0.0.1",
+    "port": ${vless_dest_port},
+    "protocol": "dokodemo-door",
+    "settings": { "address": "127.0.0.1", "port": ${HTTP_PORT}, "network": "tcp" },
+    "streamSettings": {
+      "security": "tls",
+      "tlsSettings": { "certificates": [{
+        "certificateFile": "${TMP_DIR}/vless-dest.crt",
+        "keyFile": "${TMP_DIR}/vless-dest.key"
+      }] }
+    }
   }],
-  "outbounds": [{ "protocol": "freedom" }]
+  "outbounds": [{
+    "protocol": "freedom",
+    "settings": {
+      "finalRules": [
+        { "action": "allow", "network": "tcp", "ip": ["127.0.0.1/32"] }
+      ]
+    }
+  }]
 }
 EOF_CFG
 
@@ -259,7 +293,7 @@ net:
     server: 127.0.0.1:${xray_server_port}
     id: 27848739-7e61-4ea0-ba56-d8edf2587d12
     flow: xtls-rprx-vision
-    sni: www.microsoft.com
+    sni: localhost
     client_fingerprint: chrome
     reality_public_key: ${public_key}
     reality_short_id: "00000000"
@@ -283,7 +317,7 @@ EOF_CFG
   echo "vless scenario 2: official Xray client -> RDP server"
   make_rdp_server_config vless "$rdp_server_port" "    id: 27848739-7e61-4ea0-ba56-d8edf2587d12
     flow: xtls-rprx-vision
-    reality_server_name: www.microsoft.com
+    reality_server_name: localhost
     reality_private_key: ${private_key}
     reality_short_id: \"00000000\""
   cat >"$TMP_DIR/xray-vless-client.json" <<EOF_CFG
@@ -293,7 +327,7 @@ EOF_CFG
   "outbounds": [{
     "protocol": "vless",
     "settings": { "vnext": [{ "address": "127.0.0.1", "port": ${rdp_server_port}, "users": [{ "id": "27848739-7e61-4ea0-ba56-d8edf2587d12", "encryption": "none", "flow": "xtls-rprx-vision" }] }] },
-    "streamSettings": { "network": "tcp", "security": "reality", "realitySettings": { "serverName": "www.microsoft.com", "fingerprint": "chrome", "publicKey": "${public_key}", "shortId": "00000000" } }
+    "streamSettings": { "network": "tcp", "security": "reality", "realitySettings": { "serverName": "localhost", "fingerprint": "chrome", "publicKey": "${public_key}", "shortId": "00000000" } }
   }]
 }
 EOF_CFG
