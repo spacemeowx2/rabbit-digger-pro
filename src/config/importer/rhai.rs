@@ -27,8 +27,12 @@ impl Importer for Rhai {
         let dyn_config = to_dynamic(&config).map_err(|e| anyhow!("to_dynamic err: {:?}", e))?;
         scope.push("config", dyn_config);
 
-        engine
-            .eval_with_scope(&mut scope, content)
+        // The result is intentionally discarded: importers mutate `config`
+        // through the scope. Ask for `Dynamic` explicitly, otherwise Rust may
+        // infer the never type for the unconstrained return type and rhai then
+        // rejects the unit value returned by a normal script.
+        let _ = engine
+            .eval_with_scope::<rhai::Dynamic>(&mut scope, content)
             .map_err(|e| anyhow!("Failed to evaluate rhai: {:?}", e))?;
 
         if let Some(cfg) = scope.get_value("config") {
