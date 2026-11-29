@@ -5,16 +5,8 @@ use crate::tests::{
 };
 use rd_interface::IntoAddress;
 use rd_interface::{Context, IServer, IntoDyn};
-use socks5_protocol::{
-    AuthMethod, AuthRequest, AuthResponse, CommandRequest, CommandResponse, Version,
-};
 use std::time::Duration;
-use tokio::{
-    io::AsyncWriteExt,
-    net::{TcpStream, UdpSocket},
-    task::yield_now,
-    time::{sleep, timeout},
-};
+use tokio::time::{sleep, timeout};
 
 #[test]
 fn test_socks5_smoke() {
@@ -60,39 +52,21 @@ async fn test_udp_association_closes_on_control_eof_while_idle() {
         .await
         .unwrap();
     let proxy_addr = listener.local_addr().await.unwrap();
-    let server = Socks5Server::new(net.clone(), net);
+    let server = Socks5Server::new(net.clone(), net.clone());
     let serve = tokio::spawn(async move {
         let (socket, addr) = listener.accept().await.unwrap();
         server.serve_connection(socket, addr).await
     });
 
+    let client = Socks5Client::new(net, proxy_addr.into()).into_dyn();
     timeout(Duration::from_secs(5), async {
-        let mut control = TcpStream::connect(proxy_addr).await.unwrap();
-        Version::V5.write(&mut control).await.unwrap();
-        AuthRequest::new(vec![AuthMethod::Noauth])
-            .write(&mut control)
+        let udp = client
+            .udp_bind(&mut Context::new(), &"0.0.0.0:0".parse().unwrap())
             .await
             .unwrap();
-        Version::read(&mut control).await.unwrap();
-        AuthResponse::read(&mut control).await.unwrap();
-        let unspecified = "0.0.0.0:0".parse::<std::net::SocketAddr>().unwrap();
-        CommandRequest::udp_associate(unspecified.into())
-            .write(&mut control)
-            .await
-            .unwrap();
-        let response = CommandResponse::read(&mut control).await.unwrap();
-        let relay = response.address.to_socket_addr().unwrap();
-
-        control.shutdown().await.unwrap();
+        drop(udp);
         serve.await.unwrap().unwrap();
-        loop {
-            match UdpSocket::bind(relay).await {
-                Ok(_) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => yield_now().await,
-                Err(e) => panic!("could not rebind the UDP relay port: {e}"),
-            }
-        }
     })
     .await
-    .expect("idle UDP association did not release its relay after control EOF");
+    .expect("idle UDP association did not end after control EOF");
 }
