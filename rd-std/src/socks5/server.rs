@@ -3,8 +3,8 @@ use crate::ContextExt;
 use anyhow::Context as AnyhowContext;
 use futures::ready;
 use rd_interface::{
-    async_trait, constant::UDP_BUFFER_SIZE, Address as RdAddr, Address as RDAddr, AsyncRead,
-    Context, IServer, IUdpChannel, IntoDyn, Net, ReadBuf, Result, TcpStream, UdpSocket,
+    async_trait, constant::UDP_BUFFER_SIZE, Address as RdAddr, Address as RDAddr, Context, IServer,
+    IUdpChannel, IntoDyn, Net, ReadBuf, Result, TcpStream, UdpSocket,
 };
 use socks5_protocol::{
     Address, AuthMethod, AuthRequest, AuthResponse, Command, CommandReply, CommandRequest,
@@ -13,11 +13,10 @@ use socks5_protocol::{
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    pin::Pin,
     sync::Arc,
     task::{self, Poll},
 };
-use tokio::io::{AsyncWriteExt, BufWriter};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use tracing::instrument;
 
 struct Socks5ServerConfig {
@@ -126,13 +125,17 @@ impl Socks5Server {
 
                 let udp_channel = Socks5UdpSocket {
                     udp,
-                    tcp: socket.into_inner(),
                     endpoint: None,
                     send_buf: Vec::with_capacity(UDP_BUFFER_SIZE),
                 };
-                ctx.connect_udp(udp_channel.into_dyn(), out)
-                    .await
-                    .context("connect udp")?;
+                tokio::select! {
+                    result = Self::wait_for_control_close(socket.into_inner()) => {
+                        result.context("UDP control connection")?;
+                    }
+                    result = ctx.connect_udp(udp_channel.into_dyn(), out) => {
+                        result.context("connect udp")?;
+                    }
+                }
             }
             _ => {
                 return Ok(());
@@ -141,6 +144,13 @@ impl Socks5Server {
 
         Ok(())
     }
+
+    async fn wait_for_control_close(mut tcp: TcpStream) -> io::Result<()> {
+        let mut buf = [0; 512];
+        while tcp.read(&mut buf).await? != 0 {}
+        Ok(())
+    }
+
     pub fn new(listen_net: Net, net: Net) -> Self {
         Self {
             cfg: Arc::new(Socks5ServerConfig { net, listen_net }),
@@ -150,18 +160,8 @@ impl Socks5Server {
 
 pub struct Socks5UdpSocket {
     udp: UdpSocket,
-    // keep connection
-    tcp: TcpStream,
     endpoint: Option<SocketAddr>,
     send_buf: Vec<u8>,
-}
-
-impl Socks5UdpSocket {
-    fn poll_tcp_close(&mut self, cx: &mut task::Context<'_>) -> Poll<bool> {
-        let mut buf = [0; 1];
-        let mut buf = ReadBuf::new(&mut buf);
-        Poll::Ready(ready!(Pin::new(&mut self.tcp).poll_read(cx, &mut buf)).is_err())
-    }
 }
 
 impl IUdpChannel for Socks5UdpSocket {
@@ -186,17 +186,10 @@ impl IUdpChannel for Socks5UdpSocket {
         buf: &[u8],
         target: &SocketAddr,
     ) -> Poll<io::Result<usize>> {
-        if let Poll::Ready(true) = self.poll_tcp_close(cx) {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "connection closed",
-            )));
-        }
         let Socks5UdpSocket {
             udp,
             endpoint,
             send_buf,
-            ..
         } = &mut *self;
 
         if send_buf.is_empty() {
