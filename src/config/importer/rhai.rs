@@ -3,7 +3,7 @@ use rabbit_digger::Config;
 use rd_interface::{async_trait, prelude::*, rd_config, registry::Builder, IntoDyn};
 use rhai::{
     serde::{from_dynamic, to_dynamic},
-    Engine, Scope,
+    Dynamic, Engine, Scope,
 };
 
 use crate::storage::Storage;
@@ -27,7 +27,10 @@ impl Importer for Rhai {
         let dyn_config = to_dynamic(&config).map_err(|e| anyhow!("to_dynamic err: {:?}", e))?;
         scope.push("config", dyn_config);
 
-        engine
+        // The script's return value is ignored, but it must be spelled out:
+        // an unconstrained `T` falls back to `!` on newer toolchains, which
+        // turns a unit-returning script into an output type mismatch.
+        let _: Dynamic = engine
             .eval_with_scope(&mut scope, content)
             .map_err(|e| anyhow!("Failed to evaluate rhai: {:?}", e))?;
 
