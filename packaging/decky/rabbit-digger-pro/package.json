@@ -1,6 +1,10 @@
 {
   "name": "rabbit-digger-pro-decky",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/spacemeowx2/rabbit-digger-pro.git"
+  },
   "description": "Decky Loader plugin for Rabbit Digger Pro",
   "type": "module",
   "scripts": {
